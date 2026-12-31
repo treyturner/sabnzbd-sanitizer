@@ -3,53 +3,70 @@ name: Build and publish
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
 
-env:
-  PROJECT_NAME: sabnzbd-sanitizer
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  queue: max
 
 jobs:
   build-and-publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-
-      - name: DockerHub login
-        uses: docker/login-action@c144859092e8e353f3e118b0b329679a62351c3e  # v4.0.0
+    steps: &qualification
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: GitHub Container Registry login
-        uses: docker/login-action@c144859092e8e353f3e118b0b329679a62351c3e  # v4.0.0
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd
+      - id: build
+        uses: treyturner/gha/actions/container-load@2aa5e1b499c23c066be505d4cd834d21d51a6a56
+        with:
+          tags: sabnzbd-sanitizer:ci
+          pull: true
+      - name: Exercise the daemon with an isolated SAB API
+        if: steps.build.outcome == 'success'
+        run: bash .github/smoke.sh sabnzbd-sanitizer:ci
+      - uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Forgejo Container Registry login
-        uses: docker/login-action@c144859092e8e353f3e118b0b329679a62351c3e  # v4.0.0
+          password: ${{ github.token }}
+      - uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          registry: docker.io
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           registry: forgejo.treyturner.info
-          username: ${{ github.actor }}
+          username: ${{ github.repository_owner }}
           password: ${{ secrets.FORGEJO_REGISTRY_TOKEN }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd  # v4.0.0
+      - uses: treyturner/gha/actions/container-push@2aa5e1b499c23c066be505d4cd834d21d51a6a56
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
-          driver: docker
+          candidate-ref: sabnzbd-sanitizer:ci
+          imageid: ${{ steps.build.outputs.imageid }}
+          refs: |
+            ghcr.io/treyturner/sabnzbd-sanitizer:${{ github.run_number }}.${{ github.run_attempt }}
+            docker.io/${{ vars.DOCKERHUB_USERNAME }}/sabnzbd-sanitizer:${{ github.run_number }}.${{ github.run_attempt }}
+            forgejo.treyturner.info/treyturner/sabnzbd-sanitizer:${{ github.run_number }}.${{ github.run_attempt }}
+            ghcr.io/treyturner/sabnzbd-sanitizer:latest
+            docker.io/${{ vars.DOCKERHUB_USERNAME }}/sabnzbd-sanitizer:latest
+            forgejo.treyturner.info/treyturner/sabnzbd-sanitizer:latest
 
-      - name: Build and push
-        uses: docker/build-push-action@eb6512707bea5740b2608f2a43ece7bc543cb75b  # v7.0.0
-        with:
-          context: .
-          push: true
-          tags: |
-            ${{ vars.DOCKERHUB_USERNAME }}/${{ env.PROJECT_NAME }}:latest
-            ${{ vars.DOCKERHUB_USERNAME }}/${{ env.PROJECT_NAME }}:${{ github.run_number }}.${{ github.run_attempt }}
-            ghcr.io/${{ github.repository_owner }}/${{ env.PROJECT_NAME }}:latest
-            ghcr.io/${{ github.repository_owner }}/${{ env.PROJECT_NAME }}:${{ github.run_number }}.${{ github.run_attempt }}
-            forgejo.treyturner.info/${{ github.repository_owner }}/${{ env.PROJECT_NAME }}:latest
-            forgejo.treyturner.info/${{ github.repository_owner }}/${{ env.PROJECT_NAME }}:${{ github.run_number }}.${{ github.run_attempt }}
+  qualify-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps: *qualification
